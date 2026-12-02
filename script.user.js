@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         UltraWide ChatGPT
 // @namespace    https://www.instagram.com/jsm.ig/
-// @version      2026.11.27.4
+// @version      2026.11.27.4.1
 // @author       jsmdev
 // @description  ✨ Make ChatGPT better on any screen! Enjoy wider chats, adjustable layouts, easier reading, smooth scrolling, and more room to work.
 // @license      JSM-Custom-1.1
@@ -19,7 +19,28 @@
 
 /*
   UltraWide ChatGPT
-  Version: 2026.11.27.4
+  Version: 2026.11.27.4.1
+  Community additions (November 28, 2026):
+  - Independent persistent table width, inline image width and viewport-relative
+    image height limits; zero disables each limit. Native image proportions
+    are preserved with object-fit:contain. CSS-only; no new background work.
+  - Preserve upstream assistant-only image sizing and native user attachments.
+  - Table wrapper matching includes marked Work turns without assistant role
+    markers; native table layout and internal horizontal scrolling retained.
+  - Settings fields and menu presets, cache invalidation and regression checks.
+  - Correct Runtime label in the health breakdown.
+  - Reuse the pane rectangle within width verification and the resolved pane
+    within the initial reconciliation snapshot; re-resolve after repairs.
+  - Skip costly scroll-owner checks for ineligible composer candidates while
+    retaining genuine-scroll protection and mention recovery.
+  - Stop scanning free-plan candidate text inside excluded conversation turns
+    and editors. Preserve the existing visibility and notice matching rules.
+  - Independent generated-gallery preview width and height settings for the
+    observed single-preview/thumbnail-strip layout; preserve native controls.
+  - Finer menu cycles for media sizes; zero/zero restores native gallery sizing.
+  - Reuse synchronous pane and width snapshots in scans and watchdog checks.
+  - Prune notice searches inside conversation turns; bound composer candidate
+    traversal and avoid delayed audits after ordinary structural scans.
   --------------------------------------------------------------------------
   November 27, 2026 - Preserve native user attachment geometry
   --------------------------------------------------------------------------
@@ -321,7 +342,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '2026.11.27.4';
+  const VERSION = '2026.11.27.4.1';
   const PRODUCT_NAME = 'UltraWide ChatGPT';
   const STORAGE_KEY = 'uwc.settings.v14';
 
@@ -436,6 +457,11 @@
 
     widenComposer: true,
     safeMedia: true,
+    tableMaxWidth: 960,
+    imageMaxWidth: 720,
+    imageMaxHeightVh: 60,
+    galleryMaxWidth: 720,
+    galleryMaxHeightVh: 60,
     canvasSafeMode: true,
 
     toast: true,
@@ -454,6 +480,11 @@
   });
 
   const LIMITS = Object.freeze({
+    tableMaxWidth: [0, 4200],
+    imageMaxWidth: [0, 4200],
+    imageMaxHeightVh: [0, 100],
+    galleryMaxWidth: [0, 4200],
+    galleryMaxHeightVh: [0, 100],
     autoMinWidth: [640, 10000],
     disableBelowHeight: [0, 4000],
 
@@ -1849,6 +1880,10 @@
       output.safeMedia
     );
 
+    for (const key of ['tableMaxWidth', 'imageMaxWidth', 'imageMaxHeightVh', 'galleryMaxWidth', 'galleryMaxHeightVh']) {
+      output[key] = clampInteger(input[key], ...LIMITS[key], output[key]);
+    }
+
     output.canvasSafeMode = normalizeBoolean(
       input.canvasSafeMode ?? input.canvasTuning,
       output.canvasSafeMode
@@ -2919,7 +2954,75 @@
     const assistantTurn = `:is(${managedTurn}${assistantMessage},${managedTurn} ${assistantMessage})`;
     const tableContainer = '[class*="TableContainer-"]';
     const tableScroller = '[class*="TableScroller-"]';
-    const structuredTableScroller = `${assistantTurn} ${tableContainer} > ${tableScroller}`;
+    // Work can mount a marked turn without an assistant role attribute.
+    const structuredTable = `${managedTurn} ${tableContainer}:has(> ${tableScroller} table)`;
+    const structuredTableScroller = `${structuredTable} > ${tableScroller}`;
+    const tableWidth = settings.tableMaxWidth ? `min(100%,${settings.tableMaxWidth}px)` : '100%';
+    const imageWidth = settings.imageMaxWidth ? `min(100%,${settings.imageMaxWidth}px)` : '100%';
+    const imageHeight = settings.imageMaxHeightVh ? `${settings.imageMaxHeightVh}dvh` : 'none';
+    const galleryRoot = ':root[' + ATTR.enabled + '="1"][' + ATTR.wide + '="1"] ' + managedTurn;
+    const galleryNode = '[data-testid="generated-image-gallery"]';
+    const galleryPreviewPath = 'div > div[class*="group/generated-image-preview"]:only-child > button[data-testid="generated-image-preview"]';
+    const galleryTrack = 'div:has(> div[class*="group/generated-image-preview"]:only-child > button[data-testid="generated-image-preview"])';
+    const gallery = `${galleryRoot} ${galleryNode}:has(> ${galleryPreviewPath}):not(:where([data-message-author-role="user"] *,[data-user-message-bubble="true"] *,[role="dialog"] *,[aria-modal="true"] *,[contenteditable="true"] *))`;
+    const galleryRow = `${galleryRoot} div:has(> ${galleryNode} > ${galleryPreviewPath}):not(:where([data-message-author-role="user"] *,[data-user-message-bubble="true"] *,[role="dialog"] *,[aria-modal="true"] *,[contenteditable="true"] *))`;
+    const galleryWidth = settings.galleryMaxWidth ? `${settings.galleryMaxWidth}px` : '30rem';
+    const galleryHeight = settings.galleryMaxHeightVh ? `${settings.galleryMaxHeightVh}dvh` : 'none';
+    const galleryCss = settings.galleryMaxWidth || settings.galleryMaxHeightVh ? `
+/* Resize the native single-preview gallery, not the transcript or lightbox.
+   Multiple simultaneously mounted carousel slides retain native geometry. */
+${gallery}{
+  flex:0 1 ${galleryWidth}!important;
+  width:${galleryWidth}!important;
+  max-width:100%!important;
+  min-width:0!important;
+  height:auto!important;
+}
+${gallery} > ${galleryTrack}{
+  height:auto!important;
+  width:100%!important;
+}
+${gallery} > ${galleryTrack} > div[class*="group/generated-image-preview"]{
+  width:100%!important;
+  min-width:0!important;
+}
+${gallery} button[data-testid="generated-image-preview"]{
+  display:block!important;
+  width:100%!important;
+  height:auto!important;
+  max-height:${galleryHeight}!important;
+}
+${gallery} button[data-testid="generated-image-preview"] > img{
+  display:block!important;
+  width:100%!important;
+  height:auto!important;
+  max-width:100%!important;
+  max-height:${galleryHeight}!important;
+  object-fit:contain!important;
+}
+/* Size the thumbnail viewport from the primary preview, without letting
+   its intrinsic list height enlarge the gallery. Retain native buttons. */
+${galleryRow} > ${galleryNode} ~ [role="group"].vertical-scroll-fade-mask{
+  align-self:stretch!important;
+  height:auto!important;
+  max-height:none!important;
+  contain:size!important;
+  min-width:4.75rem!important;
+  overflow-y:auto!important;
+}
+` : '';
+    const imageSizingCss = settings.imageMaxWidth || settings.imageMaxHeightVh ? `
+/* Independent inline message-image limits; never apply to lightboxes or editors. */
+:root[${ATTR.enabled}="1"][${ATTR.wide}="1"]
+${assistantTurn} img:not(:where([data-message-author-role="user"] *,[data-user-message-bubble="true"] *,[role="dialog"] *,[aria-modal="true"] *,[contenteditable="true"] *,[data-testid="generated-image-gallery"] *,div:has(> [data-testid="generated-image-gallery"]) > [role="group"] *)){
+  max-width:${imageWidth}!important;
+  max-height:${imageHeight}!important;
+  min-width:0!important;
+  min-height:0!important;
+  height:auto!important;
+  object-fit:contain!important;
+  box-sizing:border-box!important;
+}` : '';
 
     // User attachments reserve their own native thumbnail geometry. Never
     // override their dimensions: intrinsic portrait images can escape the slot.
@@ -3318,11 +3421,19 @@ ${inPane}[data-user-message-bubble="true"]{
 }
 
 ${safeMediaCss}
+${imageSizingCss}
+${galleryCss}
 
 /* Keep structured tables native and scroll wide content inside the widget.
    Table wrapper sizing also applies when optional safe media is disabled. */
 :root[${ATTR.enabled}="1"][${ATTR.wide}="1"]
-${assistantTurn} ${tableContainer}:has(> ${tableScroller}),
+${structuredTable}{
+  width:${tableWidth}!important;
+  min-width:0!important;
+  max-width:${tableWidth}!important;
+  box-sizing:border-box!important;
+}
+
 :root[${ATTR.enabled}="1"][${ATTR.wide}="1"]
 ${structuredTableScroller}{
   width:100%!important;
@@ -3476,6 +3587,11 @@ ${structuredTableScroller}{
       settings.gutterVw,
       settings.gutterMax,
       settings.safeMedia,
+      settings.tableMaxWidth,
+      settings.imageMaxWidth,
+      settings.imageMaxHeightVh,
+      settings.galleryMaxWidth,
+      settings.galleryMaxHeightVh,
       settings.widenComposer
     ].join('|');
   }
@@ -3578,7 +3694,7 @@ ${structuredTableScroller}{
     return removeById(ID.uiStyle);
   }
 
-  function setRootState() {
+  function setRootState(pane = resolveActivePane()) {
     const root = getRoot();
 
     if (!root) {
@@ -3590,7 +3706,6 @@ ${structuredTableScroller}{
       return;
     }
 
-    const pane = resolveActivePane();
     const paneRect = getVisibleRect(pane);
     if (paneRect) syncSizedPane(pane, paneRect.width);
 
@@ -4576,14 +4691,14 @@ ${structuredTableScroller}{
     const visualNodes = new Set(runtime.composerVisualScrollbarNodes);
     let budget = 260;
     for (const root of shells) {
-      if (!budget) break;
-      for (const element of root.querySelectorAll('*')) {
-        if (!budget--) break;
-        if (element.matches(
-          '[class*="overflow-"],[style*="overflow"],'+
+      if (budget <= 0) break;
+      const candidateSelector = '[class*="overflow-"],[style*="overflow"],'+
           '[data-orientation="horizontal"],[role="scrollbar"],'+
-          '[data-radix-scroll-area-viewport]'
-        )) candidates.add(element);
+          '[data-radix-scroll-area-viewport]';
+      for (const element of root.querySelectorAll(mentionActive ? '*' : candidateSelector)) {
+        if (budget <= 0) break;
+        budget--;
+        if (!mentionActive || element.matches(candidateSelector)) candidates.add(element);
         if (mentionActive) visualNodes.add(element);
       }
       if (mentionActive) {
@@ -4685,12 +4800,11 @@ ${structuredTableScroller}{
         : style.overflowX;
       // Clipping an overflowing editor host destroys keyboard/mouse scrolling.
       // Only suppress an empty *forced* track, or a verified cosmetic widget.
-      const shouldGuard = !hasRealHorizontalScroll(element, shell) &&
-        shouldGuardComposerHorizontalTrack({
+      const shouldGuard = shouldGuardComposerHorizontalTrack({
         mentionActive, widthExcess, scrollbarWidget,
         containsInput: element.contains(input), canScrollX,
         previouslyGuarded: previous, originalOverflowX: originalX
-      });
+      }) && !hasRealHorizontalScroll(element, shell);
       list.push({ element, shouldGuard, previous, scrollbarWidget,
         overflowX: style.overflowX, widthExcess,
         width: Math.round(rect.width), height: Math.round(rect.height) });
@@ -4917,7 +5031,7 @@ ${structuredTableScroller}{
     };
   }
 
-  function scheduleComposerScrollGuardAudit() {
+  function scheduleComposerScrollGuardAudit(delayed = true) {
     if (!runtime.started || !settings.enabled) return;
     if (runtime.composerScrollGuardFrame) {
       cancelNextFrame(runtime.composerScrollGuardFrame);
@@ -4928,6 +5042,7 @@ ${structuredTableScroller}{
       if (rejectStaleCallback(epoch, 'composer-overflow-audit')) return;
       auditComposerScrollGuard();
     });
+    if (!delayed) return; // Structural scans need one audit, not three.
     // React may mount @-mention UI asynchronously after the input event.
     if (runtime.composerScrollGuardTimer) {
       clearTimeout(runtime.composerScrollGuardTimer);
@@ -5086,18 +5201,10 @@ ${structuredTableScroller}{
 
     const chooseBest = (candidates) => {
       const matches = candidates.filter((element) => {
-        if (
-          !hasFreePlanNoticeText(element) ||
-          !isVisibleElement(element)
-        ) {
-          return false;
-        }
-
         try {
-          return !element.closest(excludedSelector);
-        } catch (_) {
-          return true;
-        }
+          if (element.closest(excludedSelector)) return false;
+        } catch (_) {}
+        return hasFreePlanNoticeText(element) && isVisibleElement(element);
       });
 
       matches.sort((a, b) => {
@@ -5120,11 +5227,19 @@ ${structuredTableScroller}{
     };
 
     try {
-      const semantic = Array.from(
-        main.querySelectorAll(
-          'aside,[role="status"],[role="note"],[aria-live],section'
-        )
-      );
+      const semantic = [], generic = [];
+      const semanticSelector = 'aside,[role="status"],[role="note"],[aria-live],section';
+      const walker = document.createTreeWalker(main, NodeFilter.SHOW_ELEMENT, {
+        acceptNode(node) {
+          if (node.matches(excludedSelector)) return NodeFilter.FILTER_REJECT;
+          return node.matches(semanticSelector) || node.tagName === 'DIV'
+            ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        }
+      });
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.matches(semanticSelector)) semantic.push(node);
+        if (node.tagName === 'DIV') generic.push(node);
+      }
 
       runtime.lastPlanNoticeCandidateCount =
         semantic.length;
@@ -5136,14 +5251,9 @@ ${structuredTableScroller}{
         return semanticMatch;
       }
 
-      const generic = Array.from(
-        main.querySelectorAll('div')
-      ).slice(-CONFIG.maxPlanNoticeCandidates);
-
-      runtime.lastPlanNoticeCandidateCount +=
-        generic.length;
-
-      return chooseBest(generic);
+      const bounded = generic.slice(-CONFIG.maxPlanNoticeCandidates);
+      runtime.lastPlanNoticeCandidateCount += bounded.length;
+      return chooseBest(bounded);
     } catch (_) {
       runtime.lastPlanNoticeCandidateCount = 0;
       return null;
@@ -5467,8 +5577,7 @@ ${structuredTableScroller}{
     return result;
   }
 
-  function verifyAppliedWidths() {
-    const pane = resolveActivePane();
+  function verifyAppliedWidths(pane = resolveActivePane()) {
     const paneRect = getVisibleRect(pane);
     const paneWidth = Number(paneRect?.width || 0);
     const expected = getExpectedContentWidthPx(paneWidth);
@@ -5477,7 +5586,7 @@ ${structuredTableScroller}{
       expected * CONFIG.widthToleranceRatio
     );
 
-    const position = inspectConversationPosition();
+    const position = inspectConversationPosition(paneRect);
     const turn = findVisibleManagedElement(ATTR.turn);
     const composer = findVisibleManagedElement(ATTR.composer);
     const turnWidth = Number(getVisibleRect(turn)?.width || 0);
@@ -5533,7 +5642,7 @@ ${structuredTableScroller}{
     return result;
   }
 
-  function deriveDesiredState() {
+  function deriveDesiredState(pane = resolveActivePane()) {
     const desired = {
       enabled: Boolean(settings.enabled),
       wide: Boolean(
@@ -5554,7 +5663,7 @@ ${structuredTableScroller}{
       paneObserver: Boolean(
         runtime.started &&
         typeof ResizeObserver === 'function' &&
-        resolveActivePane()
+        pane
       ),
       markers: Boolean(settings.enabled),
       fingerprint: computeDomFingerprint()
@@ -5564,7 +5673,7 @@ ${structuredTableScroller}{
     return desired;
   }
 
-  function inspectActualState() {
+  function inspectActualState(pane = resolveActivePane()) {
     const root = getRoot();
     const actual = {
       enabled: root?.getAttribute(ATTR.enabled) === '1',
@@ -5584,7 +5693,7 @@ ${structuredTableScroller}{
       turnMarker: hasConnectedMarker(ATTR.turn),
       composerMarker: hasConnectedMarker(ATTR.composer),
       fingerprint: computeDomFingerprint(),
-      width: verifyAppliedWidths()
+      width: verifyAppliedWidths(pane)
     };
 
     runtime.lastActualState = actual;
@@ -5927,9 +6036,9 @@ ${structuredTableScroller}{
     return executeRepairPlan(plan).changed;
   }
 
-  function performReconciliation(reason = 'reconcile') {
-    const desired = deriveDesiredState();
-    const initialActual = inspectActualState();
+  function performReconciliation(reason = 'reconcile', pane = resolveActivePane()) {
+    const desired = deriveDesiredState(pane);
+    const initialActual = inspectActualState(pane);
     const initialDiff =
       compareDesiredState(
         desired,
@@ -6106,7 +6215,7 @@ ${structuredTableScroller}{
     return true;
   }
 
-  function reconcileDesiredState(reason = 'reconcile') {
+  function reconcileDesiredState(reason = 'reconcile', pane = resolveActivePane()) {
     if (
       runtime.reconcileInProgress ||
       runtime.reconcilePendingVerification
@@ -6140,7 +6249,7 @@ ${structuredTableScroller}{
 
     try {
       const result =
-        performReconciliation(reason);
+        performReconciliation(reason, pane);
 
       return {
         ...result,
@@ -6993,6 +7102,35 @@ ${structuredTableScroller}{
       }
     );
 
+    test('gallery-size-normalization-and-css-cache', () => {
+      const old = {galleryMaxWidth:settings.galleryMaxWidth,galleryMaxHeightVh:settings.galleryMaxHeightVh};
+      try {
+        const normalized = normalizeSettings({galleryMaxWidth:99999,galleryMaxHeightVh:-5});
+        Object.assign(settings,{galleryMaxWidth:800,galleryMaxHeightVh:45});
+        const css = buildMainCss(), key = getCssCacheKey();
+        Object.assign(settings,{galleryMaxWidth:0,galleryMaxHeightVh:0});
+        return {ok: normalized.galleryMaxWidth===4200 && normalized.galleryMaxHeightVh===0 &&
+          css.includes('flex:0 1 800px!important;') && css.includes('max-height:45dvh!important;') &&
+          key!==getCssCacheKey() && !buildMainCss().includes('flex:0 1 800px!important;')};
+      } finally { Object.assign(settings,old); }
+    });
+
+    test('media-size-normalization-and-css-cache', () => {
+      const old = {tableMaxWidth:settings.tableMaxWidth,
+        imageMaxWidth:settings.imageMaxWidth,imageMaxHeightVh:settings.imageMaxHeightVh,
+        galleryMaxWidth:settings.galleryMaxWidth,galleryMaxHeightVh:settings.galleryMaxHeightVh};
+      const normalized = normalizeSettings({tableMaxWidth:-5,imageMaxWidth:99999,imageMaxHeightVh:120});
+      try {
+        Object.assign(settings,{tableMaxWidth:960,imageMaxWidth:720,imageMaxHeightVh:60,galleryMaxWidth:0,galleryMaxHeightVh:0});
+        const css = buildMainCss(), key = getCssCacheKey();
+        Object.assign(settings,{tableMaxWidth:0,imageMaxWidth:0,imageMaxHeightVh:0});
+        return {ok: normalized.tableMaxWidth===0 && normalized.imageMaxWidth===4200 &&
+          normalized.imageMaxHeightVh===100 && css.includes('max-width:min(100%,960px)!important;') &&
+          css.includes('max-width:min(100%,720px)!important;') && css.includes('max-height:60dvh!important;') &&
+          key!==getCssCacheKey() && !buildMainCss().includes('max-height:60dvh!important;')};
+      } finally { Object.assign(settings,old); }
+    });
+
     test(
       'mutation-intent-consumption',
       () => {
@@ -7063,9 +7201,8 @@ ${structuredTableScroller}{
     };
   }
 
-  function evaluateLayoutInvariants() {
+  function evaluateLayoutInvariants(pane = resolveActivePane()) {
     const root = getRoot();
-    const pane = resolveActivePane();
     const failures = [];
 
     if (!runtime.started) {
@@ -7137,7 +7274,6 @@ ${structuredTableScroller}{
         runtime.marked.get(ATTR.turn),
         runtime.marked.get(ATTR.composer)
       ];
-
       for (const elements of representatives) {
         const element = Array.from(elements || [])
           .find(isVisibleElement);
@@ -7316,7 +7452,8 @@ ${structuredTableScroller}{
     runtime.lastEnforcementAt = Date.now();
 
     attachObservers();
-    attachPaneResizeObserver();
+    const pane = resolveActivePane();
+    attachPaneResizeObserver(pane);
     detectCanvas();
     updateDomFingerprint(reason);
 
@@ -7339,7 +7476,7 @@ ${structuredTableScroller}{
       return repaired;
     }
 
-    const reconciliation = reconcileDesiredState(reason);
+    const reconciliation = reconcileDesiredState(reason, pane);
 
     if (!reconciliation.diff.ok) {
       runtime.enforcementRepairCount += reconciliation.changed ? 1 : 0;
@@ -7353,7 +7490,9 @@ ${structuredTableScroller}{
       return Boolean(reconciliation.changed);
     }
 
-    const invariants = evaluateLayoutInvariants();
+    const invariants = reconciliation.changed
+      ? evaluateLayoutInvariants()
+      : evaluateLayoutInvariants(pane);
 
     if (
       !invariants.ok &&
@@ -7464,17 +7603,17 @@ ${structuredTableScroller}{
       }
 
       applyMarkerDiff(desired);
-      scheduleComposerScrollGuardAudit();
+      scheduleComposerScrollGuardAudit(false);
       const capabilities = detectDomCapabilities(true);
       evaluateCompatibility(capabilities);
-      setRootState();
+      setRootState(pane);
       updateDomFingerprint('scan', capabilities);
       scheduleClipAlignment();
-      verifyAppliedWidths();
+      verifyAppliedWidths(pane);
       runtime.scanCount += 1;
 
       const scanInvariants =
-        evaluateLayoutInvariants();
+        evaluateLayoutInvariants(pane);
 
       if (runtime.reconcilePendingVerification) {
         runtime.reconcilePendingVerification = false;
@@ -9542,6 +9681,23 @@ ${structuredTableScroller}{
       'm'
     );
 
+    for (const [key, label, unit, values] of [
+      ['tableMaxWidth', 'Table width limit', 'px', [0, 480, 600, 720, 840, 960, 1080, 1200, 1320, 1440, 1600, 1800, 2000]],
+      ['imageMaxWidth', 'Image width limit', 'px', [0, 240, 320, 400, 480, 560, 640, 720, 800, 880, 960, 1040, 1120, 1200, 1440, 1600]],
+      ['imageMaxHeightVh', 'Image height limit', '% viewport', [0, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100]],
+      ['galleryMaxWidth', 'Gallery preview width', 'px', [0, 240, 320, 400, 480, 560, 640, 720, 800, 880, 960, 1040, 1120, 1200, 1440, 1600]],
+      ['galleryMaxHeightVh', 'Gallery height limit', '% viewport', [0, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100]]
+    ]) {
+      registerMenu(key, menuValueLabel('⌗', label,
+        settings[key] ? `${settings[key]} ${unit}` : (key === 'galleryMaxWidth' ? 'Native width' : 'No limit'), 'cycle'), () => {
+        const current = settings[key];
+        const index = values.indexOf(current);
+        const next = index >= 0 ? values[(index + 1) % values.length] :
+          (values.find(value => value > current) ?? 0);
+        setOptions({ [key]: next });
+      });
+    }
+
     registerMenu(
       'auto',
       menuToggleLabel(
@@ -10115,7 +10271,7 @@ ${structuredTableScroller}{
       calculateHealthScore();
 
     const labels = {
-      runtime: 'Performance',
+      runtime: 'Runtime',
       styles: 'Styles',
       dom: 'DOM',
       width: 'Width',
@@ -10714,6 +10870,16 @@ ${structuredTableScroller}{
                             'Align messages to the left'
                           ),
                           createCapInput(),
+                          createNumberInput('tableMaxWidth', 'Maximum table width (px)',
+                            '960 recommended; 0 = full available width.', '1'),
+                          createNumberInput('imageMaxWidth', 'Maximum image width (px)',
+                            '720 recommended; 0 = no independent width limit.', '1'),
+                          createNumberInput('imageMaxHeightVh', 'Maximum image height (% of viewport)',
+                            '60 recommended; 0 = no height limit. Preserves room for text.', '1'),
+                          createNumberInput('galleryMaxWidth', 'Gallery preview width (px)',
+                            '720 recommended; 0 = native width. Thumbnail strip is additional.', '1'),
+                          createNumberInput('galleryMaxHeightVh', 'Gallery height (% of viewport)',
+                            '60 recommended; set both gallery values to 0 for native layout.', '1'),
                           createCheckbox(
                             'widenComposer',
                             'Wider message box'
@@ -11640,6 +11806,11 @@ ${structuredTableScroller}{
         settings.widenComposer,
       safeMedia:
         settings.safeMedia,
+      tableMaxWidth: settings.tableMaxWidth,
+      imageMaxWidth: settings.imageMaxWidth,
+      imageMaxHeightVh: settings.imageMaxHeightVh,
+      galleryMaxWidth: settings.galleryMaxWidth,
+      galleryMaxHeightVh: settings.galleryMaxHeightVh,
       canvasSafeMode:
         settings.canvasSafeMode,
 
